@@ -30,7 +30,7 @@ init_config() {
     solid_color=333333
     description=""
     quiet=false
-    swaylock_bin="swaylock"
+    swaylock_bin=""              # empty = patched build from build-swaylock.sh, else swaylock
     suspend_command="systemctl suspend"
     output_backend="auto"        # auto | sway | hyprland | wlr-randr
     wallpaper_cmd=""             # empty = swaymsg output bg (sway) or swaybg
@@ -39,7 +39,7 @@ init_config() {
 
     # default theme (colors are RRGGBB or RRGGBBAA, like betterlockscreen)
     loginbox=00000066
-    loginbox_radius=10
+    loginbox_radius=0
     locktext="Type password to unlock..."
     font="sans-serif"
     ringcolor=ffffffff
@@ -50,36 +50,56 @@ init_config() {
     ringwrongcolor=ffffffff
     insidewrongcolor=d23c3dff
     timecolor=ffffffff
-    time_format="%H:%M"
-    date_format="%a %d"
+    time_format="%H:%M:%S"
+    date_format=""
     greetercolor=ffffffff
     layoutcolor=ffffffff
     keyhlcolor=d23c3dff
     bshlcolor=d23c3dff
+    veriftext="Verifying..."
     verifcolor=ffffffff
+    wrongtext="Failure!"
     wrongcolor=d23c3dff
     modifcolor=d23c3dff
     bgcolor=000000ff
 
-    # geometry, in logical pixels (multiplied by each output's scale)
-    ring_radius=42
+    # geometry, in logical pixels (multiplied by each output's scale); same
+    # layout as betterlockscreen. The ring is placed ring_x from the left and
+    # ring_y from the bottom; text positions are "x,y" offsets from the ring
+    # centre to the text's baseline (like i3lock-color's ix/iy).
+    box_x=25
+    box_bottom=30                # gap between the box and the bottom edge
+    box_width=340
+    box_height=100
+    ring_x=310
+    ring_y=80
+    ring_radius=25
     ring_width=5
-    clock_size=18
-    greeter_size=16
+    time_pos="-265,-10"; time_size=32
+    date_pos="";         date_size=16      # empty = one line below the time
+    greeter_pos="-265,12"; greeter_size=16
+    layout_pos="-265,32";  layout_size=12
+    message_pos="35,-34";  message_size=12  # verifying / wrong / caps lock, right-aligned
     desc_size=14
-    box_margin=20                # distance of the box from the bottom-left corner
-    box_height=110
-    box_padding=20
 
     # read user config
     USER_CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/swaylock-fancy"
     USER_CONF="$USER_CONF_DIR/swaylock-fancyrc"
     SYS_CONF="/etc/swaylock-fancyrc"
+    PATCHED_SWAYLOCK="${XDG_DATA_HOME:-$HOME/.local/share}/swaylock-fancy/swaylock"
 
     # shellcheck source=/dev/null
     [[ -e "$SYS_CONF" ]] && source "$SYS_CONF"
     # shellcheck source=/dev/null
     [[ -e "$USER_CONF" ]] && source "$USER_CONF"
+
+    if [[ -z "$swaylock_bin" ]]; then
+        if [[ -x "$PATCHED_SWAYLOCK" ]]; then
+            swaylock_bin="$PATCHED_SWAYLOCK"
+        else
+            swaylock_bin="swaylock"
+        fi
+    fi
 
     if cmd_exists magick; then
         IM=(magick)
@@ -282,34 +302,32 @@ fx_color() {
     "${IM[@]}" -size "$2" "xc:#$solid_color" "$1"
 }
 
-# Render the translucent box with the greeter text, at the given scale.
-# The input ring + clock are drawn by swaylock in the free space on the left.
-create_loginbox() {
-    local out="$1" scale="$2" fargs label="$CACHE_DIR/.label.png"
+# Draw the translucent login box with the greeter text onto image $1, for an
+# output of physical height $2 at scale $3. The ring, clock, keyboard layout and
+# status text are drawn on top of it by swaylock.
+draw_loginbox() {
+    local img="$1" ph="$2" scale="$3" fargs
     mapfile -t fargs < <(font_args)
 
-    local h r pad text_x tw w
-    h=$(px "$box_height" "$scale")
+    local x0 y0 x1 y1 r
+    x0=$(px "$box_x" "$scale")
+    y0=$((ph - $(px "$((box_bottom + box_height))" "$scale")))
+    x1=$((x0 + $(px "$box_width" "$scale") - 1))
+    y1=$((ph - $(px "$box_bottom" "$scale") - 1))
     r=$(px "$loginbox_radius" "$scale")
-    pad=$(px "$box_padding" "$scale")
-    # ring sits at pad + radius; text starts one padding after the ring
-    text_x=$(px "$((box_padding + ring_radius * 2 + ring_width + box_padding))" "$scale")
 
+    local shape="rectangle $x0,$y0 $x1,$y1"
+    [[ "$r" -gt 0 ]] && shape="roundrectangle $x0,$y0 $x1,$y1 $r,$r"
+    local draw=(-fill "#$loginbox" -draw "$shape")
     if [[ -n "$locktext" ]]; then
-        "${IM[@]}" -background none "${fargs[@]}" -pointsize "$(px "$greeter_size" "$scale")" \
-            -fill "#$greetercolor" label:"$locktext" "$label"
-        tw=$("${IM[@]}" "$label" -format '%w' info:)
-        w=$((text_x + tw + pad))
-    else
-        w=$((text_x))
+        local gx gy
+        IFS=',' read -r gx gy <<< "$greeter_pos"
+        draw+=(+gravity "${fargs[@]}" -pointsize "$(px "$greeter_size" "$scale")"
+               -fill "#$greetercolor"
+               -annotate "+$(px "$((ring_x + gx))" "$scale")+$((ph - $(px "$((ring_y - gy))" "$scale")))"
+               "$locktext")
     fi
-
-    "${IM[@]}" -size "${w}x${h}" xc:none -fill "#$loginbox" \
-        -draw "roundrectangle 0,0 $((w - 1)),$((h - 1)) $r,$r" "$out"
-    if [[ -n "$locktext" ]]; then
-        "${IM[@]}" "$out" "$label" -gravity west -geometry "+$text_x+0" -composite "$out"
-        rm -f "$label"
-    fi
+    "${IM[@]}" "$img" "${draw[@]}" "$img"
 }
 
 create_description() {
@@ -334,24 +352,14 @@ update() {
     rm -rf "$CACHE_DIR"
     mkdir -p "$CACHE_DIR"
 
-    # swaylock-effects takes a single indicator position for all outputs, in
-    # logical px from the top-left. Use the shortest output that shows the box
-    # so the ring is on screen everywhere.
+    # Unpatched swaylock-effects can't position the ring from the bottom edge,
+    # so remember an absolute position that works on the shortest output.
     local ind_y="" name lw lh scale pw ph
     for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do
         read -r name lw lh scale pw ph <<< "${OUTPUTS[$i]}"
-        box_on_output "$((i + 1))" "$name" || continue
-        local y=$((lh - box_margin - box_height / 2))
-        if [[ -z "$ind_y" || $y -lt $ind_y ]]; then ind_y=$y; fi
+        if [[ -z "$ind_y" || $((lh - ring_y)) -lt $ind_y ]]; then ind_y=$((lh - ring_y)); fi
     done
-    [[ -n "$ind_y" ]] || die "--display $display_on does not match any output."
-    local ind_x=$((box_margin + box_padding + ring_radius + ring_width / 2))
-    local box_top=$((ind_y - box_height / 2))
-
-    {
-        echo "ind_x=$ind_x"
-        echo "ind_y=$ind_y"
-    } > "$META"
+    echo "abs_ring_y=$ind_y" > "$META"
 
     for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do
         read -r name lw lh scale pw ph <<< "${OUTPUTS[$i]}"
@@ -376,18 +384,12 @@ update() {
             esac
         done
 
-        # overlays: login box (bottom-left) and description (bottom-right)
+        # description box in the bottom-right corner
         local overlay=()
-        if box_on_output "$((i + 1))" "$name"; then
-            create_loginbox "$dir/.box.png" "$scale"
-            overlay+=("$dir/.box.png" -gravity northwest
-                      -geometry "+$(px "$box_margin" "$scale")+$(px "$box_top" "$scale")" -composite)
-        fi
         if [[ -n "$description" ]]; then
             create_description "$dir/.desc.png" "$scale"
-            local m
-            m=$(px "$box_margin" "$scale")
-            overlay+=("$dir/.desc.png" -gravity southeast -geometry "+$m+$m" -composite)
+            overlay+=("$dir/.desc.png" -gravity southeast
+                      -geometry "+$(px 15 "$scale")+$(px 20 "$scale")" -composite)
         fi
 
         echof act "Rendering lock screen images..."
@@ -395,8 +397,11 @@ update() {
         for wallimg in "$dir"/wall_*.png; do
             local fx="${wallimg##*/wall_}"
             "${IM[@]}" "$wallimg" "${overlay[@]}" "$dir/lock_$fx"
+            if box_on_output "$((i + 1))" "$name"; then
+                draw_loginbox "$dir/lock_$fx" "$ph" "$scale"
+            fi
         done
-        rm -f "$dir/.box.png" "$dir/.desc.png"
+        rm -f "$dir/.desc.png"
     done
 
     echof ok "Done"
@@ -406,8 +411,17 @@ update() {
 # locking
 # --------------------------------------------------------------------------
 
-has_effects() {
-    grep -q -- '--indicator-x-position' <<< "$("$swaylock_bin" --help 2>&1)"
+# none | effects (swaylock-effects) | patched (swaylock-effects + build-swaylock.sh patch)
+swaylock_flavor() {
+    local help
+    help=$("$swaylock_bin" --help 2>&1)
+    if grep -q -- '--time-pos' <<< "$help"; then
+        echo patched
+    elif grep -q -- '--indicator-x-position' <<< "$help"; then
+        echo effects
+    else
+        echo none
+    fi
 }
 
 lock() {
@@ -465,18 +479,33 @@ lock() {
         --layout-border-color 00000000
     )
 
-    if has_effects; then
-        local ind_x ind_y
-        # shellcheck source=/dev/null
-        [[ -f "$META" ]] && source "$META"
-        args+=(--clock --timestr "$time_format" --datestr "$date_format"
-               --font-size "$clock_size")
-        if [[ -n "$ind_x" && -n "$ind_y" ]]; then
-            args+=(--indicator-x-position "$ind_x" --indicator-y-position "$ind_y")
-        fi
-    else
-        echof error "'$swaylock_bin' is not swaylock-effects: no clock, ring stays centered."
-    fi
+    case "$(swaylock_flavor)" in
+        patched)
+            args+=(
+                --indicator-x-position "$ring_x"
+                --indicator-y-position="-$ring_y"
+                --clock --timestr "$time_format" --datestr "$date_format"
+                --time-pos="$time_pos" --time-font-size "$time_size"
+                --date-font-size "$date_size"
+                --message-pos="$message_pos" --message-font-size "$message_size"
+                --message-align right
+                --layout-pos="$layout_pos" --layout-font-size "$layout_size"
+                --text-ver "$veriftext" --text-wrong "$wrongtext"
+            )
+            [[ -n "$date_pos" ]] && args+=(--date-pos="$date_pos")
+            ;;
+        effects)
+            local abs_ring_y
+            # shellcheck source=/dev/null
+            [[ -f "$META" ]] && source "$META"
+            args+=(--indicator-x-position "$ring_x" --text-ver "$veriftext" --text-wrong "$wrongtext")
+            [[ -n "$abs_ring_y" ]] && args+=(--indicator-y-position "$abs_ring_y")
+            echof error "swaylock-effects without the swaylock-fancy patch: no clock (run build-swaylock.sh)."
+            ;;
+        *)
+            echof error "'$swaylock_bin' is not swaylock-effects: no clock, ring stays centered."
+            ;;
+    esac
 
     "$swaylock_bin" "${args[@]}" "${lockargs[@]}"
 }

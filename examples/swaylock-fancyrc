@@ -14,7 +14,7 @@ quiet=false
 
 # --- theme (RRGGBB or RRGGBBAA) ---
 loginbox=00000066
-loginbox_radius=10
+loginbox_radius=0
 locktext="Type password to unlock..."
 font="sans-serif"
 ringcolor=ffffffff
@@ -25,32 +25,43 @@ insidevercolor=00000000
 ringwrongcolor=ffffffff
 insidewrongcolor=d23c3dff
 timecolor=ffffffff
-time_format="%H:%M"
-date_format="%a %d"
+time_format="%H:%M:%S"
+date_format=""                       # e.g. "%A, %d %B"; drawn below the time
 greetercolor=ffffffff
 layoutcolor=ffffffff
 keyhlcolor=d23c3dff
 bshlcolor=d23c3dff
+veriftext="Verifying..."
 verifcolor=ffffffff
+wrongtext="Failure!"
 wrongcolor=d23c3dff
 modifcolor=d23c3dff
 bgcolor=000000ff
 
 # --- geometry, in logical pixels (scaled per output) ---
-ring_radius=42
+# The ring centre is ring_x from the left and ring_y from the bottom. Text
+# positions are "x,y" offsets from the ring centre to the text's baseline,
+# like i3lock-color's ix/iy. Box and greeter changes need a fresh -u.
+box_x=25
+box_bottom=30
+box_width=340
+box_height=100
+ring_x=310
+ring_y=80
+ring_radius=25
 ring_width=5
-clock_size=18
-greeter_size=16
+time_pos="-265,-10"; time_size=32
+date_pos="";         date_size=16
+greeter_pos="-265,12"; greeter_size=16
+layout_pos="-265,32";  layout_size=12
+message_pos="35,-34";  message_size=12
 desc_size=14
-box_margin=20
-box_height=110
-box_padding=20
 
 #
 # expert options
 #
 
-# swaylock_bin="swaylock"              # must be swaylock-effects for the clock and positioning
+# swaylock_bin=""                       # default: ~/.local/share/swaylock-fancy/swaylock, else swaylock
 # suspend_command="systemctl suspend"
 # output_backend="auto"                # auto | sway | hyprland | wlr-randr
 # wallpaper_cmd=""                     # called as: <cmd> <image> <output>; default: swaymsg/swaybg

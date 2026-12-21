@@ -5,12 +5,18 @@ Wayland / [swaylock-effects](https://github.com/jirutka/swaylock-effects).
 
 It pre-renders your wallpaper once per output (blurred, dimmed, pixelated, ...) with
 ImageMagick, bakes a translucent login box into the bottom-left corner, and locks with
-swaylock-effects, placing the clock and the password ring inside that box.
+swaylock-effects, using the same layout as betterlockscreen: the clock and greeter on
+the left, the password ring on the right, status text above the ring.
+
+![preview](examples/preview.png)
 
 ## Dependencies
 
-- **swaylock-effects** (provides the `swaylock` binary). Plain swaylock works too, but
-  without the clock and with the ring stuck in the middle of the screen.
+- **swaylock-effects, built with the patch in `patches/`** (see below). Stock
+  swaylock-effects can only draw the clock inside the ring; the patch adds
+  `--time-pos`, `--date-pos`, `--message-pos` and `--layout-pos` to draw text next to it,
+  and lets `--indicator-y-position` count from the bottom edge. Unpatched
+  swaylock-effects still works but without a clock; plain swaylock also centres the ring.
 - ImageMagick (`magick` or `convert`)
 - `jq`
 - One of `swaymsg` (sway), `hyprctl` (Hyprland) or `wlr-randr` to read the output layout
@@ -22,9 +28,18 @@ Arch: `pacman -S swaylock-effects imagemagick jq` · Fedora: `dnf install swaylo
 ## Install
 
 ```bash
-./install.sh          # ~/.local/bin + example config in ~/.config/swaylock-fancy/
-./install.sh system   # /usr/local/bin
+./build-swaylock.sh   # patched swaylock-effects -> ~/.local/share/swaylock-fancy/swaylock
 ```
+
+```bash
+./install.sh          # ~/.local/bin + example config in ~/.config/swaylock-fancy/
+```
+
+`build-swaylock.sh` fetches a pinned swaylock-effects commit, applies the patch and
+installs only the binary, leaving your distro's swaylock alone; its header lists the
+build dependencies per distro. It uses the `swaylock` PAM service, so
+`/etc/pam.d/swaylock` must exist (it does if any swaylock package is installed).
+`./install.sh system` installs the script to `/usr/local/bin` instead.
 
 ## Usage
 
@@ -84,11 +99,24 @@ and after unlocking, as in betterlockscreen.
 
 ## Differences from betterlockscreen
 
-- The clock is drawn **inside** the ring: swaylock-effects cannot place the clock text
-  separately. The greeter text is baked into the image next to the ring.
-- swaylock-effects uses one indicator position for every output. On multi-monitor
-  setups the box is placed relative to the shortest output, so on a taller monitor it
-  sits a little above the bottom edge. Use `--display` to show the box on one output only.
-- `--span` is not supported; each output gets its own image instead.
+- The greeter text and box are baked into the image, so changing them needs `-u`.
+- `--span` is not supported; each output gets its own image.
 - DPMS is handled through `swayidle` / compositor commands instead of `xset`.
-- The verifying / wrong texts are swaylock-effects' own, so they can't be renamed.
+- Caps Lock is shown in the status-text spot above the ring rather than under the box.
+
+## The swaylock-effects patch
+
+`patches/swaylock-effects-text-pos.patch` adds these options (offsets are logical px
+from the ring centre to the text baseline):
+
+| Option | |
+|---|---|
+| `--time-pos X,Y` | draw the clock's time outside the ring |
+| `--date-pos X,Y` | draw the date outside the ring (default: a line below the time) |
+| `--message-pos X,Y` | draw status text (verifying, wrong, caps lock, attempts) outside the ring |
+| `--layout-pos X,Y` | draw the keyboard layout outside the ring |
+| `--{time,date,message,layout}-font-size N` | font sizes (logical px) |
+| `--{time,date,message,layout}-align left\|center\|right` | alignment at X |
+| `--indicator-x-position=-N`, `--indicator-y-position=-N` | negative values count from the right / bottom edge |
+
+Without these options it behaves like stock swaylock-effects.
