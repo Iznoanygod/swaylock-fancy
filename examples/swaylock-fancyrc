@@ -1,0 +1,62 @@
+# ~/.config/swaylock-fancy/swaylock-fancyrc
+# Every line is optional; these are the defaults.
+
+# --- options ---
+display_on=0                 # 0 = all outputs, N = Nth output, or an output name like eDP-1
+lock_timeout=0               # power outputs off after N seconds while locked (needs swayidle)
+fx_list=(dim blur dimblur pixel dimpixel color)
+dim_level=40
+blur_level=1
+pixel_scale=10,1000
+solid_color=333333
+description=""
+quiet=false
+
+# --- theme (RRGGBB or RRGGBBAA) ---
+loginbox=00000066
+loginbox_radius=10
+locktext="Type password to unlock..."
+font="sans-serif"
+ringcolor=ffffffff
+insidecolor=00000000
+separatorcolor=00000000
+ringvercolor=ffffffff
+insidevercolor=00000000
+ringwrongcolor=ffffffff
+insidewrongcolor=d23c3dff
+timecolor=ffffffff
+time_format="%H:%M"
+date_format="%a %d"
+greetercolor=ffffffff
+layoutcolor=ffffffff
+keyhlcolor=d23c3dff
+bshlcolor=d23c3dff
+verifcolor=ffffffff
+wrongcolor=d23c3dff
+modifcolor=d23c3dff
+bgcolor=000000ff
+
+# --- geometry, in logical pixels (scaled per output) ---
+ring_radius=42
+ring_width=5
+clock_size=18
+greeter_size=16
+desc_size=14
+box_margin=20
+box_height=110
+box_padding=20
+
+#
+# expert options
+#
+
+# swaylock_bin="swaylock"              # must be swaylock-effects for the clock and positioning
+# suspend_command="systemctl suspend"
+# output_backend="auto"                # auto | sway | hyprland | wlr-randr
+# wallpaper_cmd=""                     # called as: <cmd> <image> <output>; default: swaymsg/swaybg
+# dpms_off_cmd="swaymsg 'output * power off'"
+# dpms_on_cmd="swaymsg 'output * power on'"
+
+# extra swaylock arguments
+# lockargs+=(--ignore-empty-password)
+# lockargs+=(--grace 2 --fade-in 0.2)

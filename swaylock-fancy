@@ -1,0 +1,726 @@
+#!/usr/bin/env bash
+#
+# swaylock-fancy: a Wayland/swaylock port of betterlockscreen.
+#
+# Based on betterlockscreen
+#   Copyright (c) 2017-2023 Pavan Jadhaw, and others
+#   https://github.com/betterlockscreen/betterlockscreen
+# Released under the MIT license (see LICENSE).
+#
+# Pre-renders effects (blur, dim, pixelate, ...) of a wallpaper per output with
+# ImageMagick, bakes a translucent "login box" into the bottom-left corner, and
+# locks with swaylock-effects, placing the clock + input ring inside that box.
+
+set -o pipefail
+
+VERSION="0.1.0"
+
+cmd_exists() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+init_config() {
+    # default options
+    display_on=0                 # 0 = all outputs, N = Nth output, or an output name
+    lock_timeout=0               # seconds until outputs power off while locked (0 = off)
+    fx_list=(dim blur dimblur pixel dimpixel color)
+    dim_level=40
+    blur_level=1
+    pixel_scale=10,1000
+    solid_color=333333
+    description=""
+    quiet=false
+    swaylock_bin="swaylock"
+    suspend_command="systemctl suspend"
+    output_backend="auto"        # auto | sway | hyprland | wlr-randr
+    wallpaper_cmd=""             # empty = swaymsg output bg (sway) or swaybg
+    dpms_off_cmd=""              # empty = auto-detect (sway / hyprland)
+    dpms_on_cmd=""
+
+    # default theme (colors are RRGGBB or RRGGBBAA, like betterlockscreen)
+    loginbox=00000066
+    loginbox_radius=10
+    locktext="Type password to unlock..."
+    font="sans-serif"
+    ringcolor=ffffffff
+    insidecolor=00000000
+    separatorcolor=00000000
+    ringvercolor=ffffffff
+    insidevercolor=00000000
+    ringwrongcolor=ffffffff
+    insidewrongcolor=d23c3dff
+    timecolor=ffffffff
+    time_format="%H:%M"
+    date_format="%a %d"
+    greetercolor=ffffffff
+    layoutcolor=ffffffff
+    keyhlcolor=d23c3dff
+    bshlcolor=d23c3dff
+    verifcolor=ffffffff
+    wrongcolor=d23c3dff
+    modifcolor=d23c3dff
+    bgcolor=000000ff
+
+    # geometry, in logical pixels (multiplied by each output's scale)
+    ring_radius=42
+    ring_width=5
+    clock_size=18
+    greeter_size=16
+    desc_size=14
+    box_margin=20                # distance of the box from the bottom-left corner
+    box_height=110
+    box_padding=20
+
+    # read user config
+    USER_CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/swaylock-fancy"
+    USER_CONF="$USER_CONF_DIR/swaylock-fancyrc"
+    SYS_CONF="/etc/swaylock-fancyrc"
+
+    # shellcheck source=/dev/null
+    [[ -e "$SYS_CONF" ]] && source "$SYS_CONF"
+    # shellcheck source=/dev/null
+    [[ -e "$USER_CONF" ]] && source "$USER_CONF"
+
+    if cmd_exists magick; then
+        IM=(magick)
+    elif cmd_exists convert; then
+        IM=(convert)
+    else
+        IM=()
+    fi
+
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/swaylock-fancy"
+    META="$CACHE_DIR/layout"
+
+    DUNST_RUNNING=false
+    if cmd_exists dunstctl && pgrep -x dunst >/dev/null 2>&1; then
+        DUNST_RUNNING=true
+        DUNST_WAS_PAUSED=$(dunstctl is-paused 2>/dev/null)
+    fi
+    MAKO_RUNNING=false
+    if cmd_exists makoctl && pgrep -x mako >/dev/null 2>&1; then
+        MAKO_RUNNING=true
+    fi
+}
+
+# wrap echo with fancy prefix
+echof() {
+    local prefix="$1" message="$2" msgpfx
+    case "$prefix" in
+        header) msgpfx="[\e[1;95mS\e[m]" ;;
+        info)   msgpfx="[\e[1;97m=\e[m]" ;;
+        act)    msgpfx="[\e[1;92m*\e[m]" ;;
+        ok)     msgpfx="[\e[1;93m+\e[m]" ;;
+        error)  msgpfx="[\e[1;91m!\e[m]" ;;
+        *)      msgpfx="" ;;
+    esac
+    if [[ "$prefix" == error ]]; then
+        echo -e "$msgpfx $message" >&2
+    elif [[ "$quiet" != true ]]; then
+        echo -e "$msgpfx $message"
+    fi
+}
+
+die() {
+    echof error "$1"
+    exit 1
+}
+
+# logical px -> physical px for a given scale (rounded)
+px() {
+    awk -v v="$1" -v s="$2" 'BEGIN { printf "%d", v * s + 0.5 }'
+}
+
+# --------------------------------------------------------------------------
+# outputs
+# --------------------------------------------------------------------------
+
+# Fills OUTPUTS with "name logical_w logical_h scale physical_w physical_h".
+get_outputs() {
+    local backend="$output_backend" raw
+    OUTPUTS=()
+
+    if [[ "$backend" == auto ]]; then
+        if [[ -n "$SWAYSOCK" ]] && cmd_exists swaymsg; then
+            backend=sway
+        elif [[ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]] && cmd_exists hyprctl; then
+            backend=hyprland
+        elif cmd_exists wlr-randr; then
+            backend=wlr-randr
+        elif cmd_exists swaymsg; then
+            backend=sway
+        else
+            die "Cannot detect outputs: install swaymsg (sway), hyprctl or wlr-randr."
+        fi
+    fi
+    cmd_exists jq || die "jq is required to read the output layout."
+
+    # every backend prints: name  mode_w  mode_h  scale  rotated(0/1)
+    case "$backend" in
+        sway)
+            raw=$(swaymsg -t get_outputs -r | jq -r '.[] | select(.active)
+                | [.name, .current_mode.width, .current_mode.height, .scale,
+                   (if (.transform // "normal") | test("90|270") then 1 else 0 end)] | @tsv') ;;
+        hyprland)
+            raw=$(hyprctl monitors -j | jq -r '.[]
+                | [.name, .width, .height, .scale,
+                   (if (.transform % 2) == 1 then 1 else 0 end)] | @tsv') ;;
+        wlr-randr)
+            raw=$(wlr-randr --json | jq -r '.[] | select(.enabled)
+                | . as $o | (.modes[] | select(.current)) as $m
+                | [$o.name, $m.width, $m.height, ($o.scale // 1),
+                   (if ($o.transform // "normal") | test("90|270") then 1 else 0 end)] | @tsv') ;;
+        *)
+            die "Unknown output_backend: $backend" ;;
+    esac
+    [[ -n "$raw" ]] || die "No active outputs found (backend: $backend)."
+
+    local name w h scale rot lw lh
+    while IFS=$'\t' read -r name w h scale rot; do
+        [[ -n "$name" ]] || continue
+        if [[ "$rot" == 1 ]]; then
+            local t="$w"; w="$h"; h="$t"
+        fi
+        lw=$(awk -v p="$w" -v s="$scale" 'BEGIN { printf "%d", p / s + 0.5 }')
+        lh=$(awk -v p="$h" -v s="$scale" 'BEGIN { printf "%d", p / s + 0.5 }')
+        OUTPUTS+=("$name $lw $lh $scale $w $h")
+    done <<< "$raw"
+}
+
+# Should the login box be drawn on output #$1 (1-based) named $2?
+box_on_output() {
+    [[ "$display_on" == 0 || "$display_on" == "$1" || "$display_on" == "$2" ]]
+}
+
+# --------------------------------------------------------------------------
+# image list
+# --------------------------------------------------------------------------
+
+# append image path to WALL_LIST (picks a random file from a directory)
+get_image() {
+    local path="$1"
+    if [[ -f "$path" ]]; then
+        WALL_LIST+=("$path")
+    elif [[ -d "$path" ]]; then
+        local files=()
+        shopt -s nullglob
+        files=("$path"/*.{png,jpg,jpeg,webp,PNG,JPG,JPEG,WEBP})
+        shopt -u nullglob
+        [[ ${#files[@]} -gt 0 ]] || die "No images found in directory: $path"
+        WALL_LIST+=("${files[RANDOM % ${#files[@]}]}")
+    else
+        die "Invalid path: $path"
+    fi
+}
+
+get_wall_list() {
+    local paths=("$@") i
+    WALL_LIST=()
+    if [[ ${#paths[@]} -eq 1 ]]; then
+        for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do get_image "${paths[0]}"; done
+    elif [[ ${#paths[@]} -eq ${#OUTPUTS[@]} ]]; then
+        for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do get_image "${paths[$i]}"; done
+    else
+        die "${#paths[@]} images provided for ${#OUTPUTS[@]} outputs!"
+    fi
+}
+
+# --------------------------------------------------------------------------
+# rendering
+# --------------------------------------------------------------------------
+
+font_args() {
+    local file=""
+    cmd_exists fc-match && file=$(fc-match -f '%{file}' "$font" 2>/dev/null)
+    if [[ -n "$file" && -f "$file" ]]; then
+        echo "-font"; echo "$file"
+    else
+        echo "-family"; echo "$font"
+    fi
+}
+
+base_resize() {
+    "${IM[@]}" "$1" -resize "$3^" -gravity center -extent "$3" "$2"
+}
+
+fx_dim() {
+    "${IM[@]}" "$1" -fill black -colorize "$dim_level%" "$2"
+}
+
+blur_args() {
+    local shrink sigma
+    shrink=$(awk -v b="$blur_level" 'BEGIN { printf "%.2f", 20 / b }')
+    sigma=$(awk -v b="$blur_level" 'BEGIN { printf "%.2f", 0.6 * b }')
+    BLUR_ARGS=(-filter Gaussian -resize "$shrink%" -define "filter:sigma=$sigma"
+               -resize "$1^" -gravity center -extent "$1")
+}
+
+fx_blur() {
+    blur_args "$3"
+    "${IM[@]}" "$1" "${BLUR_ARGS[@]}" "$2"
+}
+
+fx_dimblur() {
+    blur_args "$3"
+    "${IM[@]}" "$1" -fill black -colorize "$dim_level%" "${BLUR_ARGS[@]}" "$2"
+}
+
+fx_pixel() {
+    local range
+    IFS=',' read -ra range <<< "$pixel_scale"
+    "${IM[@]}" "$1" -scale "${range[0]}%" -scale "${range[1]}%" "$2"
+}
+
+fx_dimpixel() {
+    local range
+    IFS=',' read -ra range <<< "$pixel_scale"
+    "${IM[@]}" "$1" -fill black -colorize "$dim_level%" \
+        -scale "${range[0]}%" -scale "${range[1]}%" "$2"
+}
+
+fx_color() {
+    "${IM[@]}" -size "$2" "xc:#$solid_color" "$1"
+}
+
+# Render the translucent box with the greeter text, at the given scale.
+# The input ring + clock are drawn by swaylock in the free space on the left.
+create_loginbox() {
+    local out="$1" scale="$2" fargs label="$CACHE_DIR/.label.png"
+    mapfile -t fargs < <(font_args)
+
+    local h r pad text_x tw w
+    h=$(px "$box_height" "$scale")
+    r=$(px "$loginbox_radius" "$scale")
+    pad=$(px "$box_padding" "$scale")
+    # ring sits at pad + radius; text starts one padding after the ring
+    text_x=$(px "$((box_padding + ring_radius * 2 + ring_width + box_padding))" "$scale")
+
+    if [[ -n "$locktext" ]]; then
+        "${IM[@]}" -background none "${fargs[@]}" -pointsize "$(px "$greeter_size" "$scale")" \
+            -fill "#$greetercolor" label:"$locktext" "$label"
+        tw=$("${IM[@]}" "$label" -format '%w' info:)
+        w=$((text_x + tw + pad))
+    else
+        w=$((text_x))
+    fi
+
+    "${IM[@]}" -size "${w}x${h}" xc:none -fill "#$loginbox" \
+        -draw "roundrectangle 0,0 $((w - 1)),$((h - 1)) $r,$r" "$out"
+    if [[ -n "$locktext" ]]; then
+        "${IM[@]}" "$out" "$label" -gravity west -geometry "+$text_x+0" -composite "$out"
+        rm -f "$label"
+    fi
+}
+
+create_description() {
+    local out="$1" scale="$2" fargs
+    mapfile -t fargs < <(font_args)
+    "${IM[@]}" -background "#$loginbox" "${fargs[@]}" -pointsize "$(px "$desc_size" "$scale")" \
+        -fill "#$greetercolor" label:"$description" \
+        -bordercolor "#$loginbox" -border "$(px 10 "$scale")" "$out"
+}
+
+update() {
+    local images=("$@") i
+    [[ ${#IM[@]} -gt 0 ]] || die "ImageMagick (magick or convert) is required."
+
+    echof act "Updating image cache..."
+    get_outputs
+    echof info "Detected ${#OUTPUTS[@]} output(s)"
+
+    get_wall_list "${images[@]}"
+    echof info "Original image(s): ${WALL_LIST[*]##*/}"
+
+    rm -rf "$CACHE_DIR"
+    mkdir -p "$CACHE_DIR"
+
+    # swaylock-effects takes a single indicator position for all outputs, in
+    # logical px from the top-left. Use the shortest output that shows the box
+    # so the ring is on screen everywhere.
+    local ind_y="" name lw lh scale pw ph
+    for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do
+        read -r name lw lh scale pw ph <<< "${OUTPUTS[$i]}"
+        box_on_output "$((i + 1))" "$name" || continue
+        local y=$((lh - box_margin - box_height / 2))
+        if [[ -z "$ind_y" || $y -lt $ind_y ]]; then ind_y=$y; fi
+    done
+    [[ -n "$ind_y" ]] || die "--display $display_on does not match any output."
+    local ind_x=$((box_margin + box_padding + ring_radius + ring_width / 2))
+    local box_top=$((ind_y - box_height / 2))
+
+    {
+        echo "ind_x=$ind_x"
+        echo "ind_y=$ind_y"
+    } > "$META"
+
+    for ((i = 0; i < ${#OUTPUTS[@]}; i++)); do
+        read -r name lw lh scale pw ph <<< "${OUTPUTS[$i]}"
+        local wall="${WALL_LIST[$i]}" dir="$CACHE_DIR/outputs/$name" res="${pw}x${ph}"
+        mkdir -p "$dir"
+        echof info "Processing output: $name (${res}, scale $scale)"
+
+        echof act "Resizing base image..."
+        base_resize "$wall" "$dir/wall_resize.png" "$res" || die "Failed to resize $wall"
+
+        local effect
+        for effect in "${fx_list[@]}"; do
+            echof act "Rendering '$effect' effect..."
+            case "$effect" in
+                dim)      fx_dim      "$dir/wall_resize.png" "$dir/wall_dim.png" ;;
+                blur)     fx_blur     "$dir/wall_resize.png" "$dir/wall_blur.png" "$res" ;;
+                dimblur)  fx_dimblur  "$dir/wall_resize.png" "$dir/wall_dimblur.png" "$res" ;;
+                pixel)    fx_pixel    "$dir/wall_resize.png" "$dir/wall_pixel.png" ;;
+                dimpixel) fx_dimpixel "$dir/wall_resize.png" "$dir/wall_dimpixel.png" ;;
+                color)    fx_color    "$dir/wall_color.png" "$res" ;;
+                *)        echof error "Unknown effect: $effect" ;;
+            esac
+        done
+
+        # overlays: login box (bottom-left) and description (bottom-right)
+        local overlay=()
+        if box_on_output "$((i + 1))" "$name"; then
+            create_loginbox "$dir/.box.png" "$scale"
+            overlay+=("$dir/.box.png" -gravity northwest
+                      -geometry "+$(px "$box_margin" "$scale")+$(px "$box_top" "$scale")" -composite)
+        fi
+        if [[ -n "$description" ]]; then
+            create_description "$dir/.desc.png" "$scale"
+            local m
+            m=$(px "$box_margin" "$scale")
+            overlay+=("$dir/.desc.png" -gravity southeast -geometry "+$m+$m" -composite)
+        fi
+
+        echof act "Rendering lock screen images..."
+        local wallimg
+        for wallimg in "$dir"/wall_*.png; do
+            local fx="${wallimg##*/wall_}"
+            "${IM[@]}" "$wallimg" "${overlay[@]}" "$dir/lock_$fx"
+        done
+        rm -f "$dir/.box.png" "$dir/.desc.png"
+    done
+
+    echof ok "Done"
+}
+
+# --------------------------------------------------------------------------
+# locking
+# --------------------------------------------------------------------------
+
+has_effects() {
+    grep -q -- '--indicator-x-position' <<< "$("$swaylock_bin" --help 2>&1)"
+}
+
+lock() {
+    local fx="$1" args=() dir name img found=false
+    [[ -z "$fx" ]] && fx=resize
+
+    if [[ -d "$CACHE_DIR/outputs" ]]; then
+        for dir in "$CACHE_DIR"/outputs/*/; do
+            name="${dir%/}"; name="${name##*/}"
+            img="${dir%/}/lock_$fx.png"
+            if [[ -f "$img" ]]; then
+                args+=(-i "$name:$img")
+                found=true
+            fi
+        done
+    fi
+
+    if [[ "$found" == true ]]; then
+        echof act "Locking screen..."
+    else
+        echof act "Locking screen... (FAILSAFE MODE: no cached '$fx' image, run with -u first)"
+    fi
+
+    args+=(
+        --scaling fill
+        --color "$bgcolor"
+        --font "$font"
+        --indicator-radius "$ring_radius"
+        --indicator-thickness "$ring_width"
+        --indicator-idle-visible
+        --indicator-caps-lock
+        --inside-color "$insidecolor"
+        --ring-color "$ringcolor"
+        --separator-color "$separatorcolor"
+        --line-uses-inside
+        --text-color "$timecolor"
+        --inside-clear-color "$insidecolor"
+        --ring-clear-color "$ringcolor"
+        --text-clear-color "$timecolor"
+        --inside-ver-color "$insidevercolor"
+        --ring-ver-color "$ringvercolor"
+        --text-ver-color "$verifcolor"
+        --inside-wrong-color "$insidewrongcolor"
+        --ring-wrong-color "$ringwrongcolor"
+        --text-wrong-color "$wrongcolor"
+        --inside-caps-lock-color "$insidecolor"
+        --ring-caps-lock-color "$ringcolor"
+        --text-caps-lock-color "$modifcolor"
+        --caps-lock-key-hl-color "$keyhlcolor"
+        --caps-lock-bs-hl-color "$bshlcolor"
+        --key-hl-color "$keyhlcolor"
+        --bs-hl-color "$bshlcolor"
+        --layout-text-color "$layoutcolor"
+        --layout-bg-color 00000000
+        --layout-border-color 00000000
+    )
+
+    if has_effects; then
+        local ind_x ind_y
+        # shellcheck source=/dev/null
+        [[ -f "$META" ]] && source "$META"
+        args+=(--clock --timestr "$time_format" --datestr "$date_format"
+               --font-size "$clock_size")
+        if [[ -n "$ind_x" && -n "$ind_y" ]]; then
+            args+=(--indicator-x-position "$ind_x" --indicator-y-position "$ind_y")
+        fi
+    else
+        echof error "'$swaylock_bin' is not swaylock-effects: no clock, ring stays centered."
+    fi
+
+    "$swaylock_bin" "${args[@]}" "${lockargs[@]}"
+}
+
+dpms_commands() {
+    if [[ -z "$dpms_off_cmd" ]]; then
+        if [[ -n "$SWAYSOCK" ]] && cmd_exists swaymsg; then
+            dpms_off_cmd="swaymsg 'output * power off'"
+            dpms_on_cmd="swaymsg 'output * power on'"
+        elif [[ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]] && cmd_exists hyprctl; then
+            dpms_off_cmd="hyprctl dispatch dpms off"
+            dpms_on_cmd="hyprctl dispatch dpms on"
+        fi
+    fi
+}
+
+prelock() {
+    if [[ "$lock_timeout" -gt 0 ]] && cmd_exists swayidle; then
+        dpms_commands
+        if [[ -n "$dpms_off_cmd" ]]; then
+            swayidle timeout "$lock_timeout" "$dpms_off_cmd" resume "$dpms_on_cmd" &
+            SWAYIDLE_PID=$!
+        fi
+    fi
+
+    if [[ "$DUNST_RUNNING" == true && "$DUNST_WAS_PAUSED" == false ]]; then
+        dunstctl set-paused true
+    fi
+    if [[ "$MAKO_RUNNING" == true ]]; then
+        makoctl mode -a do-not-disturb >/dev/null 2>&1
+    fi
+
+    # shellcheck source=/dev/null
+    [[ -e "$USER_CONF_DIR/custom-pre.sh" ]] && source "$USER_CONF_DIR/custom-pre.sh"
+}
+
+postlock() {
+    if [[ -n "$SWAYIDLE_PID" ]]; then
+        kill "$SWAYIDLE_PID" 2>/dev/null
+        [[ -n "$dpms_on_cmd" ]] && eval "$dpms_on_cmd" >/dev/null 2>&1
+    fi
+
+    if [[ "$DUNST_RUNNING" == true && "$DUNST_WAS_PAUSED" == false ]]; then
+        dunstctl set-paused false
+    fi
+    if [[ "$MAKO_RUNNING" == true ]]; then
+        makoctl mode -r do-not-disturb >/dev/null 2>&1
+    fi
+
+    # shellcheck source=/dev/null
+    [[ -e "$USER_CONF_DIR/custom-post.sh" ]] && source "$USER_CONF_DIR/custom-post.sh"
+}
+
+lockinit() {
+    if pgrep -u "$(id -u)" -x "${swaylock_bin##*/}" >/dev/null; then
+        die "swaylock already running"
+    fi
+    cmd_exists "$swaylock_bin" || die "Unable to find swaylock binary: '$swaylock_bin'"
+
+    echof act "Running prelock..."
+    prelock
+
+    if [[ "$runsuspend" == true ]]; then
+        lock "$1" &
+        local pid=$!
+        sleep 1   # give swaylock time to lock before suspending
+        $suspend_command
+        wait "$pid"
+    else
+        lock "$1"
+    fi
+
+    # with -f/--daemonize swaylock returns as soon as the screen is locked:
+    # run postlock in the background once it has actually exited
+    local arg
+    for arg in "${lockargs[@]}"; do
+        if [[ "$arg" == -f || "$arg" == --daemonize ]]; then
+            (
+                while pgrep -u "$(id -u)" -x "${swaylock_bin##*/}" >/dev/null; do sleep 1; done
+                postlock
+            ) >/dev/null 2>&1 &
+            disown
+            return
+        fi
+    done
+
+    echof act "Running postlock..."
+    postlock
+}
+
+# --------------------------------------------------------------------------
+# wallpaper
+# --------------------------------------------------------------------------
+
+wallpaper() {
+    local fx="${1:-resize}" dir name img swaybg_args=()
+    [[ -d "$CACHE_DIR/outputs" ]] || die "No cached images, run with -u first."
+
+    for dir in "$CACHE_DIR"/outputs/*/; do
+        name="${dir%/}"; name="${name##*/}"
+        img="${dir%/}/wall_$fx.png"
+        [[ -f "$img" ]] || { echof error "No '$fx' image for $name"; continue; }
+
+        if [[ -n "$wallpaper_cmd" ]]; then
+            eval "$wallpaper_cmd \"\$img\" \"\$name\""
+        elif [[ -n "$SWAYSOCK" ]] && cmd_exists swaymsg; then
+            swaymsg output "$name" bg "$img" fill >/dev/null
+        else
+            swaybg_args+=(-o "$name" -i "$img" -m fill)
+        fi
+    done
+
+    if [[ ${#swaybg_args[@]} -gt 0 ]]; then
+        cmd_exists swaybg || die "swaybg not found; set wallpaper_cmd in your config."
+        pkill -u "$(id -u)" -x swaybg
+        setsid -f swaybg "${swaybg_args[@]}" >/dev/null 2>&1
+    fi
+}
+
+# --------------------------------------------------------------------------
+# cli
+# --------------------------------------------------------------------------
+
+usage() {
+    cat <<EOF
+
+Usage: swaylock-fancy [-u <PATH>] [-l <EFFECT>] [-w <EFFECT>]
+
+  -q --quiet
+      Do not produce any text output on locking
+
+  -u --update <PATH>
+      Update lock screen image (file or directory; repeat for one per output)
+
+  -l --lock [EFFECT]
+      Lock screen with cached image
+
+  -s --suspend [EFFECT]
+      Lock screen with cached image, then suspend
+
+  -w --wall <EFFECT>
+      Set wallpaper with cached image
+
+Additional arguments:
+
+  --display <N|NAME>
+      Only draw the login box on output N (1-based) or named NAME
+
+  --off <N>
+      Power outputs off after N seconds while locked (needs swayidle)
+
+  --fx <EFFECT,EFFECT,EFFECT>
+      List of effects to generate
+
+  --desc <DESCRIPTION>
+      Set a description for the new lock screen image (with --update)
+
+  --text <TEXT>
+      Text shown next to the input ring (with --update)
+
+  --show-layout
+      Show current keyboard layout
+
+  --time-format <FORMAT>
+      strftime format of the clock (default: %H:%M)
+
+  --date-format <FORMAT>
+      strftime format of the date line (default: "%a %d"; "" to hide)
+
+  --wallpaper-cmd <COMMAND>
+      Custom wallpaper setter, called as: COMMAND <image> <output>
+
+  -- <ARGS>
+      Pass additional arguments to swaylock
+
+Effects arguments:
+
+  --dim <N>
+      Dim image N percent (0-100)
+
+  --blur <N>
+      Blur image N amount (0.0-1.0)
+
+  --pixel <N,N>
+      Pixelate image with N shrink and N grow
+
+  --color <HEX>
+      Solid color background with HEX
+
+Effects: resize (no effect), dim, blur, dimblur, pixel, dimpixel, color
+
+EOF
+    exit 1
+}
+
+lockargs=()
+imagepaths=()
+
+init_config
+
+[[ $# -eq 0 ]] && usage
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -q | --quiet)     quiet=true; shift ;;
+        -u | --update)    runupdate=true; imagepaths+=("$2"); shift 2 ;;
+        -s | --suspend | -l | --lock)
+            [[ "$1" == -s || "$1" == --suspend ]] && runsuspend=true
+            runlock=true
+            if [[ -n "$2" && "${2:0:1}" != - ]]; then
+                lockstyle="$2"; shift 2
+            else
+                shift 1
+            fi
+            ;;
+        -w | --wall)      runwall="$2"; shift 2 ;;
+        --wallpaper-cmd)  wallpaper_cmd="$2"; shift 2 ;;
+        --time-format)    time_format="$2"; shift 2 ;;
+        --date-format)    date_format="$2"; shift 2 ;;
+        --display)        display_on="$2"; shift 2 ;;
+        --off)            lock_timeout="$2"; shift 2 ;;
+        --text)           locktext="$2"; shift 2 ;;
+        --show-layout)    lockargs+=(--show-keyboard-layout); shift ;;
+        --fx)             IFS=',' read -ra fx_list <<< "$2"; shift 2 ;;
+        --dim)            dim_level="$2"; shift 2 ;;
+        --blur)           blur_level="$2"; shift 2 ;;
+        --pixel)          pixel_scale="$2"; shift 2 ;;
+        --color)          solid_color="${2//\#/}"; shift 2 ;;
+        --desc)           description="$2"; shift 2 ;;
+        -v | --version)
+            echo "swaylock-fancy v$VERSION"
+            "$swaylock_bin" --version 2>&1
+            [[ ${#IM[@]} -gt 0 ]] && "${IM[@]}" --version | head -n1
+            exit 0
+            ;;
+        --)               lockargs+=("${@:2}"); break ;;
+        *)                usage ;;
+    esac
+done
+
+echof header "swaylock-fancy"
+
+[[ "$runupdate" == true ]] && update "${imagepaths[@]}"
+[[ -n "$runwall" ]] && wallpaper "$runwall"
+[[ "$runlock" == true ]] && lockinit "$lockstyle"
+
+exit 0
