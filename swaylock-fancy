@@ -490,7 +490,7 @@ lock() {
                 --message-pos="$message_pos" --message-font-size "$message_size"
                 --message-align right
                 --layout-pos="$layout_pos" --layout-font-size "$layout_size"
-                --text-ver "$veriftext" --text-wrong "$wrongtext"
+                --text-ver "$veriftext" --text-wrong "$wrongtext" --text-clear ""
             )
             [[ -n "$date_pos" ]] && args+=(--date-pos="$date_pos")
             ;;
@@ -701,55 +701,60 @@ EOF
     exit 1
 }
 
-lockargs=()
-imagepaths=()
+# Everything runs from main, so bash has parsed the whole file before locking
+# and editing/updating this script while the screen is locked is harmless.
+main() {
+    lockargs=()
+    imagepaths=()
 
-init_config
+    init_config
 
-[[ $# -eq 0 ]] && usage
+    [[ $# -eq 0 ]] && usage
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        -q | --quiet)     quiet=true; shift ;;
-        -u | --update)    runupdate=true; imagepaths+=("$2"); shift 2 ;;
-        -s | --suspend | -l | --lock)
-            [[ "$1" == -s || "$1" == --suspend ]] && runsuspend=true
-            runlock=true
-            if [[ -n "$2" && "${2:0:1}" != - ]]; then
-                lockstyle="$2"; shift 2
-            else
-                shift 1
-            fi
-            ;;
-        -w | --wall)      runwall="$2"; shift 2 ;;
-        --wallpaper-cmd)  wallpaper_cmd="$2"; shift 2 ;;
-        --time-format)    time_format="$2"; shift 2 ;;
-        --date-format)    date_format="$2"; shift 2 ;;
-        --display)        display_on="$2"; shift 2 ;;
-        --off)            lock_timeout="$2"; shift 2 ;;
-        --text)           locktext="$2"; shift 2 ;;
-        --show-layout)    lockargs+=(--show-keyboard-layout); shift ;;
-        --fx)             IFS=',' read -ra fx_list <<< "$2"; shift 2 ;;
-        --dim)            dim_level="$2"; shift 2 ;;
-        --blur)           blur_level="$2"; shift 2 ;;
-        --pixel)          pixel_scale="$2"; shift 2 ;;
-        --color)          solid_color="${2//\#/}"; shift 2 ;;
-        --desc)           description="$2"; shift 2 ;;
-        -v | --version)
-            echo "swaylock-fancy v$VERSION"
-            "$swaylock_bin" --version 2>&1
-            [[ ${#IM[@]} -gt 0 ]] && "${IM[@]}" --version | head -n1
-            exit 0
-            ;;
-        --)               lockargs+=("${@:2}"); break ;;
-        *)                usage ;;
-    esac
-done
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -q | --quiet)     quiet=true; shift ;;
+            -u | --update)    runupdate=true; imagepaths+=("$2"); shift 2 ;;
+            -s | --suspend | -l | --lock)
+                [[ "$1" == -s || "$1" == --suspend ]] && runsuspend=true
+                runlock=true
+                if [[ -n "$2" && "${2:0:1}" != - ]]; then
+                    lockstyle="$2"; shift 2
+                else
+                    shift 1
+                fi
+                ;;
+            -w | --wall)      runwall="$2"; shift 2 ;;
+            --wallpaper-cmd)  wallpaper_cmd="$2"; shift 2 ;;
+            --time-format)    time_format="$2"; shift 2 ;;
+            --date-format)    date_format="$2"; shift 2 ;;
+            --display)        display_on="$2"; shift 2 ;;
+            --off)            lock_timeout="$2"; shift 2 ;;
+            --text)           locktext="$2"; shift 2 ;;
+            --show-layout)    lockargs+=(--show-keyboard-layout); shift ;;
+            --fx)             IFS=',' read -ra fx_list <<< "$2"; shift 2 ;;
+            --dim)            dim_level="$2"; shift 2 ;;
+            --blur)           blur_level="$2"; shift 2 ;;
+            --pixel)          pixel_scale="$2"; shift 2 ;;
+            --color)          solid_color="${2//\#/}"; shift 2 ;;
+            --desc)           description="$2"; shift 2 ;;
+            -v | --version)
+                echo "swaylock-fancy v$VERSION"
+                "$swaylock_bin" --version 2>&1
+                [[ ${#IM[@]} -gt 0 ]] && "${IM[@]}" --version | head -n1
+                exit 0
+                ;;
+            --)               lockargs+=("${@:2}"); break ;;
+            *)                usage ;;
+        esac
+    done
 
-echof header "swaylock-fancy"
+    echof header "swaylock-fancy"
 
-[[ "$runupdate" == true ]] && update "${imagepaths[@]}"
-[[ -n "$runwall" ]] && wallpaper "$runwall"
-[[ "$runlock" == true ]] && lockinit "$lockstyle"
+    [[ "$runupdate" == true ]] && update "${imagepaths[@]}"
+    [[ -n "$runwall" ]] && wallpaper "$runwall"
+    [[ "$runlock" == true ]] && lockinit "$lockstyle"
+    return 0
+}
 
-exit 0
+main "$@"; exit $?
