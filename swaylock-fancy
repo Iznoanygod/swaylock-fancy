@@ -465,9 +465,14 @@ screenshot_args() {
     if get_outputs 2>/dev/null; then
         local o name lw lh s pw ph
         scale=1
+        # swaylock only learns integer scales from the compositor; tell it the
+        # real ones so the box lands right with fractional scaling
+        local real_scales=false
+        grep -q -- '--screenshot-scale' <<< "$("$swaylock_bin" --help 2>&1)" && real_scales=true
         for o in "${OUTPUTS[@]}"; do
             read -r name lw lh s pw ph <<< "$o"
             scale=$(awk -v a="$scale" -v b="$s" 'BEGIN { print (b > a) ? b : a }')
+            [[ "$real_scales" == true ]] && args+=(--screenshot-scale "$name:$s")
         done
     fi
 
@@ -666,8 +671,14 @@ postlock() {
     [[ -e "$USER_CONF_DIR/custom-post.sh" ]] && source "$USER_CONF_DIR/custom-post.sh"
 }
 
+# Is one of our swaylocks running? Zombies (exited, not yet reaped) don't count.
+swaylock_running() {
+    ps -u "$(id -u)" -o stat=,comm= |
+        awk -v name="${swaylock_bin##*/}" '$1 !~ /^Z/ && $2 == substr(name, 1, 15) { found = 1 } END { exit !found }'
+}
+
 lockinit() {
-    if pgrep -u "$(id -u)" -x "${swaylock_bin##*/}" >/dev/null; then
+    if swaylock_running; then
         die "swaylock already running"
     fi
     cmd_exists "$swaylock_bin" || die "Unable to find swaylock binary: '$swaylock_bin'"
@@ -691,7 +702,7 @@ lockinit() {
     for arg in "${lockargs[@]}"; do
         if [[ "$arg" == -f || "$arg" == --daemonize ]]; then
             (
-                while pgrep -u "$(id -u)" -x "${swaylock_bin##*/}" >/dev/null; do sleep 1; done
+                while swaylock_running; do sleep 1; done
                 postlock
             ) >/dev/null 2>&1 &
             disown

@@ -1,5 +1,116 @@
+diff --git a/effects.c b/effects.c
+index b91b977..a01e76e 100644
+--- a/effects.c
++++ b/effects.c
+@@ -25,7 +25,7 @@
+ 
+ extern char **environ;
+ 
+-static int screen_size_to_pix(struct swaylock_effect_screen_pos size, int screensize, int scale) {
++static int screen_size_to_pix(struct swaylock_effect_screen_pos size, int screensize, double scale) {
+ 	if (size.is_percent) {
+ 		return (size.pos / 100.0) * screensize;
+ 	} else if (size.pos > 0) {
+@@ -35,7 +35,7 @@ static int screen_size_to_pix(struct swaylock_effect_screen_pos size, int screen
+ 	}
+ }
+ 
+-static int screen_pos_to_pix(struct swaylock_effect_screen_pos pos, int screensize, int scale) {
++static int screen_pos_to_pix(struct swaylock_effect_screen_pos pos, int screensize, double scale) {
+ 	int actual;
+ 	if (pos.is_percent) {
+ 		actual = (pos.pos / 100.0) * screensize;
+@@ -68,7 +68,7 @@ static void screen_pos_pair_to_pix(
+ 		struct swaylock_effect_screen_pos posx,
+ 		struct swaylock_effect_screen_pos posy,
+ 		int objwidth, int objheight,
+-		int screenwidth, int screenheight, int scale, int gravity,
++		int screenwidth, int screenheight, double scale, int gravity,
+ 		int *outx, int *outy) {
+ 	int x = screen_pos_to_pix(posx, screenwidth, scale);
+ 	int y = screen_pos_to_pix(posy, screenheight, scale);
+@@ -350,7 +350,7 @@ static void effect_vignette(uint32_t *data, int width, int height,
+ 	}
+ }
+ 
+-static void effect_compose(uint32_t *data, int width, int height, int scale,
++static void effect_compose(uint32_t *data, int width, int height, double scale,
+ 		struct swaylock_effect_screen_pos posx,
+ 		struct swaylock_effect_screen_pos posy,
+ 		struct swaylock_effect_screen_pos posw,
+@@ -575,7 +575,7 @@ static void effect_custom(uint32_t *data, int width, int height, int scale,
+ 	}
+ }
+ 
+-static cairo_surface_t *run_effect(cairo_surface_t *surface, int scale,
++static cairo_surface_t *run_effect(cairo_surface_t *surface, double scale,
+ 		struct swaylock_effect *effect) {
+ 	switch (effect->tag) {
+ 	case EFFECT_BLUR: {
+@@ -595,7 +595,7 @@ static cairo_surface_t *run_effect(cairo_surface_t *surface, int scale,
+ 				(uint32_t *)cairo_image_surface_get_data(surface),
+ 				cairo_image_surface_get_width(surface),
+ 				cairo_image_surface_get_height(surface),
+-				scale,
++				(int)(scale + 0.5),
+ 				effect->e.blur.radius, effect->e.blur.times);
+ 		cairo_surface_flush(surf);
+ 		cairo_surface_destroy(surface);
+@@ -608,7 +608,7 @@ static cairo_surface_t *run_effect(cairo_surface_t *surface, int scale,
+ 				(uint32_t *)cairo_image_surface_get_data(surface),
+ 				cairo_image_surface_get_width(surface),
+ 				cairo_image_surface_get_height(surface),
+-				scale,
++				(int)(scale + 0.5),
+ 				effect->e.pixelate.factor);
+ 		cairo_surface_flush(surface);
+ 		break;
+@@ -676,7 +676,7 @@ static cairo_surface_t *run_effect(cairo_surface_t *surface, int scale,
+ 				(uint32_t *)cairo_image_surface_get_data(surface),
+ 				cairo_image_surface_get_width(surface),
+ 				cairo_image_surface_get_height(surface),
+-				scale,
++				(int)(scale + 0.5),
+ 				effect->e.custom);
+ 		cairo_surface_flush(surface);
+ 		break;
+@@ -711,7 +711,7 @@ static cairo_surface_t *ensure_format(cairo_surface_t *surface) {
+ 	return surf;
+ }
+ 
+-cairo_surface_t *swaylock_effects_run(cairo_surface_t *surface, int scale,
++cairo_surface_t *swaylock_effects_run(cairo_surface_t *surface, double scale,
+ 		struct swaylock_effect *effects, int count) {
+ 	surface = ensure_format(surface);
+ 	if (surface == NULL) return NULL;
+@@ -727,7 +727,7 @@ cairo_surface_t *swaylock_effects_run(cairo_surface_t *surface, int scale,
+ #define TIME_MSEC(tv) ((tv).tv_sec * 1000.0 + (tv).tv_nsec / 1000000.0)
+ #define TIME_DELTA(first, last) (TIME_MSEC(last) - TIME_MSEC(first))
+ 
+-cairo_surface_t *swaylock_effects_run_timed(cairo_surface_t *surface, int scale,
++cairo_surface_t *swaylock_effects_run_timed(cairo_surface_t *surface, double scale,
+ 		struct swaylock_effect *effects, int count) {
+ 	struct timespec start_tv;
+ 	clock_gettime(CLOCK_MONOTONIC, &start_tv);
+diff --git a/include/effects.h b/include/effects.h
+index 34db007..d530217 100644
+--- a/include/effects.h
++++ b/include/effects.h
+@@ -55,10 +55,10 @@ struct swaylock_effect {
+ 	} tag;
+ };
+ 
+-cairo_surface_t *swaylock_effects_run(cairo_surface_t *surface, int scale,
++cairo_surface_t *swaylock_effects_run(cairo_surface_t *surface, double scale,
+ 		struct swaylock_effect *effects, int count);
+ 
+-cairo_surface_t *swaylock_effects_run_timed(cairo_surface_t *surface, int scale,
++cairo_surface_t *swaylock_effects_run_timed(cairo_surface_t *surface, double scale,
+ 		struct swaylock_effect *effects, int count);
+ 
+ #endif
 diff --git a/include/swaylock.h b/include/swaylock.h
-index daa6f75..34ddbad 100644
+index daa6f75..fbdea4e 100644
 --- a/include/swaylock.h
 +++ b/include/swaylock.h
 @@ -46,6 +46,21 @@ struct swaylock_colors {
@@ -24,7 +135,7 @@ index daa6f75..34ddbad 100644
  struct swaylock_args {
  	struct swaylock_colors colors;
  	enum background_mode mode;
-@@ -53,10 +68,16 @@ struct swaylock_args {
+@@ -53,10 +68,23 @@ struct swaylock_args {
  	uint32_t font_size;
  	uint32_t radius;
  	uint32_t thickness;
@@ -40,30 +151,52 @@ index daa6f75..34ddbad 100644
 +	struct swaylock_text_pos message_pos;
 +	struct swaylock_text_pos layout_pos;
 +	bool force_clock; // show the outside clock even while the ring is hidden
++	// --screenshot-scale: real (possibly fractional) scale per output, which
++	// wl_output can't report; used for effects on that output's screenshot
++	struct swaylock_output_scale {
++		char *name;
++		double scale;
++	} *output_scales;
++	int output_scales_count;
  	bool ignore_empty;
  	bool show_indicator;
  	bool show_caps_lock_text;
-@@ -161,6 +182,7 @@ struct swaylock_image {
+@@ -161,6 +189,7 @@ struct swaylock_image {
  	char *path;
  	char *output_name;
  	cairo_surface_t *cairo_surface;
-+	int scale; // output scale of a screenshot, so effects are HiDPI-aware (0 = 1)
++	double scale; // output scale of a screenshot, so effects are HiDPI-aware (0 = 1)
  	struct wl_list link;
  };
  
 diff --git a/main.c b/main.c
-index 9e05517..3ff74ba 100644
+index 9e05517..d0118ae 100644
 --- a/main.c
 +++ b/main.c
-@@ -625,6 +625,7 @@ static void handle_screencopy_frame_ready(void *data,
+@@ -513,7 +513,7 @@ static struct wl_buffer *create_shm_buffer(struct wl_shm *shm, enum wl_shm_forma
+ 	return buffer;
+ }
+ 
+-static cairo_surface_t *apply_effects(cairo_surface_t *image, struct swaylock_state *state, int scale) {
++static cairo_surface_t *apply_effects(cairo_surface_t *image, struct swaylock_state *state, double scale) {
+ 	if (state->args.effects_count == 0) {
+ 		return image;
+ 	}
+@@ -625,6 +625,13 @@ static void handle_screencopy_frame_ready(void *data,
  	} else  {
  		surface->screencopy.original_image = cairo_surface_duplicate(image);
  		surface->screencopy.image->cairo_surface = image;
 +		surface->screencopy.image->scale = surface->scale;
++		for (int i = 0; i < state->args.output_scales_count; ++i) {
++			struct swaylock_output_scale *os = &state->args.output_scales[i];
++			if (surface->output_name && strcmp(os->name, surface->output_name) == 0) {
++				surface->screencopy.image->scale = os->scale;
++			}
++		}
  		if (state->args.screenshots) {
  			swaylock_log(LOG_DEBUG, "Loaded screenshot for output %s", surface->output_name);
  			wl_list_insert(&state->images, &surface->screencopy.image->link);
-@@ -922,6 +923,17 @@ enum line_mode {
+@@ -922,6 +929,17 @@ enum line_mode {
  	LM_RING,
  };
  
@@ -81,7 +214,7 @@ index 9e05517..3ff74ba 100644
  static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		enum line_mode *line_mode, char **config_path) {
  	enum long_option_codes {
-@@ -977,6 +989,19 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -977,6 +995,20 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		LO_CLOCK,
  		LO_TIMESTR,
  		LO_DATESTR,
@@ -98,10 +231,11 @@ index 9e05517..3ff74ba 100644
 +		LO_MESSAGE_ALIGN,
 +		LO_LAYOUT_ALIGN,
 +		LO_FORCE_CLOCK,
++		LO_SCREENSHOT_SCALE,
  		LO_FADE_IN,
  		LO_SUBMIT_ON_TOUCH,
  		LO_GRACE,
-@@ -1057,6 +1082,19 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1057,6 +1089,20 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		{"clock", no_argument, NULL, LO_CLOCK},
  		{"timestr", required_argument, NULL, LO_TIMESTR},
  		{"datestr", required_argument, NULL, LO_DATESTR},
@@ -118,10 +252,11 @@ index 9e05517..3ff74ba 100644
 +		{"message-align", required_argument, NULL, LO_MESSAGE_ALIGN},
 +		{"layout-align", required_argument, NULL, LO_LAYOUT_ALIGN},
 +		{"force-clock", no_argument, NULL, LO_FORCE_CLOCK},
++		{"screenshot-scale", required_argument, NULL, LO_SCREENSHOT_SCALE},
  		{"fade-in", required_argument, NULL, LO_FADE_IN},
  		{"submit-on-touch", no_argument, NULL, LO_SUBMIT_ON_TOUCH},
  		{"grace", required_argument, NULL, LO_GRACE},
-@@ -1120,6 +1158,22 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1120,6 +1166,25 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  			"The format string for the time. Defaults to '%T'.\n"
  		"  --datestr <format>               "
  			"The format string for the date. Defaults to '%a, %x'.\n"
@@ -141,10 +276,13 @@ index 9e05517..3ff74ba 100644
 +			"Alignment of the text drawn outside the indicator.\n"
 +		"  --force-clock                    "
 +			"Keep showing the clock from --time-pos while the indicator is hidden.\n"
++		"  --screenshot-scale <output>:<scale>\n"
++		"                                   "
++			"Real (fractional) scale of an output, for effects on its screenshot.\n"
  		"  -v, --version                    "
  			"Show the version number and quit.\n"
  		"  --bs-hl-color <color>            "
-@@ -1631,6 +1685,58 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1631,6 +1696,78 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  				state->args.datestr = strdup(optarg);
  			}
  			break;
@@ -175,6 +313,26 @@ index 9e05517..3ff74ba 100644
 +					atoi(optarg);
 +			}
 +			break;
++		case LO_SCREENSHOT_SCALE:
++			if (state) {
++				char *sep = strrchr(optarg, ':');
++				double scale = sep ? strtod(sep + 1, NULL) : 0;
++				if (!sep || sep == optarg || scale <= 0) {
++					swaylock_log(LOG_ERROR, "Invalid screenshot scale '%s', "
++							"expected <output>:<scale>", optarg);
++					return 1;
++				}
++				struct swaylock_output_scale *scales = realloc(state->args.output_scales,
++						sizeof(*scales) * (state->args.output_scales_count + 1));
++				if (!scales) {
++					return 1;
++				}
++				state->args.output_scales = scales;
++				scales[state->args.output_scales_count].name = strndup(optarg, sep - optarg);
++				scales[state->args.output_scales_count].scale = scale;
++				state->args.output_scales_count++;
++			}
++			break;
 +		case LO_FORCE_CLOCK:
 +			if (state) {
 +				state->args.force_clock = true;
@@ -203,7 +361,7 @@ index 9e05517..3ff74ba 100644
  		case LO_FADE_IN:
  			if (state) {
  				state->args.fade_in = parse_seconds(optarg);
-@@ -1963,7 +2069,8 @@ int main(int argc, char **argv) {
+@@ -1963,7 +2100,8 @@ int main(int argc, char **argv) {
  	struct swaylock_image *iter_image, *temp;
  	wl_list_for_each_safe(iter_image, temp, &state.images, link) {
  		iter_image->cairo_surface = apply_effects(

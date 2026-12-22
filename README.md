@@ -156,6 +156,7 @@ from the ring centre to the text baseline):
 | `--{time,date,message,layout}-font-size N` | font sizes (logical px) |
 | `--{time,date,message,layout}-align left\|center\|right` | alignment at X |
 | (screenshots) | effects on `--screenshots` use the output's scale, so `--effect-compose` positions and blur radii are in logical px on HiDPI outputs |
+| `--screenshot-scale OUTPUT:SCALE` | the real (fractional) scale of an output, for effects on its screenshot; swaylock-fancy passes this for you |
 | `--force-clock` | keep the outside clock visible while the ring is hidden (idle) |
 | `--indicator-x-position=-N`, `--indicator-y-position=-N` | negative values count from the right / bottom edge |
 
