@@ -62,6 +62,7 @@ swaylock-fancy -l dimblur
 | `-l, --lock [EFFECT]` | lock with a cached effect |
 | `-s, --suspend [EFFECT]` | lock, then suspend |
 | `-w, --wall <EFFECT>` | set the cached image as wallpaper |
+| `--screen` | blur a screenshot of the current screen instead of the cached wallpaper |
 | `--display <N\|NAME>` | only draw the box on output N (1-based) or named NAME |
 | `--off <N>` | power outputs off after N seconds while locked |
 | `--fx a,b,c` | effects to render (default: all) |
@@ -73,10 +74,24 @@ swaylock-fancy -l dimblur
 
 Effects: `resize` (none), `dim`, `blur`, `dimblur`, `pixel`, `dimpixel`, `color`.
 
+### Blurring what's on screen instead of a wallpaper
+
+```bash
+swaylock-fancy -l dimblur --screen
+```
+
+With `--screen` (or `use_screenshot=true` in the config) swaylock takes a screenshot of
+each output as it locks, applies the effect (`blur`, `dimblur`, `dim`, `pixel`,
+`dimpixel`), and lays the login box over it. No `-u` is needed, and the screenshot is
+only kept in memory, never written to disk. The blur shrinks the screenshot, blurs it and
+scales it back up, so it takes a few milliseconds; `blur_level` controls the strength.
+
 ### sway config
 
 ```
 bindsym $mod+Escape exec swaylock-fancy -q -l dimblur
+# or, to blur whatever is on screen:
+# bindsym $mod+Escape exec swaylock-fancy -q -l dimblur --screen
 
 exec swayidle -w \
     timeout 300 'swaylock-fancy -q -l dimblur' \
@@ -140,6 +155,7 @@ from the ring centre to the text baseline):
 | `--layout-pos X,Y` | draw the keyboard layout outside the ring |
 | `--{time,date,message,layout}-font-size N` | font sizes (logical px) |
 | `--{time,date,message,layout}-align left\|center\|right` | alignment at X |
+| (screenshots) | effects on `--screenshots` use the output's scale, so `--effect-compose` positions and blur radii are in logical px on HiDPI outputs |
 | `--force-clock` | keep the outside clock visible while the ring is hidden (idle) |
 | `--indicator-x-position=-N`, `--indicator-y-position=-N` | negative values count from the right / bottom edge |
 

@@ -22,6 +22,7 @@ cmd_exists() {
 init_config() {
     # default options
     display_on=0                 # 0 = all outputs, N = Nth output, or an output name
+    use_screenshot=false         # true = lock with a blurred screenshot of the screen
     lock_timeout=0               # seconds until outputs power off while locked (0 = off)
     fx_list=(dim blur dimblur pixel dimpixel color)
     dim_level=40
@@ -331,6 +332,32 @@ draw_loginbox() {
     "${IM[@]}" "$img" "${draw[@]}" "$img"
 }
 
+# Render the login box with the greeter text as a transparent PNG ($1) at scale
+# $2, for swaylock-effects to compose over a blurred screenshot.
+make_loginbox_png() {
+    local out="$1" scale="$2" fargs
+    mapfile -t fargs < <(font_args)
+
+    local w h r
+    w=$(px "$box_width" "$scale")
+    h=$(px "$box_height" "$scale")
+    r=$(px "$loginbox_radius" "$scale")
+
+    local shape="rectangle 0,0 $((w - 1)),$((h - 1))"
+    [[ "$r" -gt 0 ]] && shape="roundrectangle 0,0 $((w - 1)),$((h - 1)) $r,$r"
+    local draw=(-fill "#$loginbox" -draw "$shape")
+    if [[ -n "$locktext" ]]; then
+        # greeter position is relative to the ring centre; make it box-local
+        local gx gy
+        IFS=',' read -r gx gy <<< "$greeter_pos"
+        draw+=("${fargs[@]}" -pointsize "$(px "$greeter_size" "$scale")"
+               -fill "#$greetercolor"
+               -annotate "+$(px "$((ring_x + gx - box_x))" "$scale")+$(px "$((box_bottom + box_height - ring_y + gy))" "$scale")"
+               "$locktext")
+    fi
+    "${IM[@]}" -size "${w}x${h}" xc:none "${draw[@]}" "$out"
+}
+
 create_description() {
     local out="$1" scale="$2" fargs
     mapfile -t fargs < <(font_args)
@@ -421,7 +448,6 @@ swaylock_flavor() {
         echo patched
     elif grep -q -- '--time-pos' <<< "$help"; then
         echo patched-old
-        echo patched
     elif grep -q -- '--indicator-x-position' <<< "$help"; then
         echo effects
     else
@@ -429,11 +455,72 @@ swaylock_flavor() {
     fi
 }
 
+# swaylock-effects arguments that turn a screenshot into the lock background:
+# blur/dim/pixelate it, then lay the login box (and description) over it.
+screenshot_args() {
+    local fx="$1" scale=2 range
+    [[ ${#IM[@]} -gt 0 ]] || die "ImageMagick (magick or convert) is required."
+
+    # render the overlays at the largest output scale; swaylock scales them down
+    if get_outputs 2>/dev/null; then
+        local o name lw lh s pw ph
+        scale=1
+        for o in "${OUTPUTS[@]}"; do
+            read -r name lw lh s pw ph <<< "$o"
+            scale=$(awk -v a="$scale" -v b="$s" 'BEGIN { print (b > a) ? b : a }')
+        done
+    fi
+
+    local dir="$CACHE_DIR/screen"
+    mkdir -p "$dir"
+
+    case "$fx" in
+        color)
+            args+=(--color "$solid_color")
+            return ;;
+        blur | dimblur)
+            # shrink, blur, grow back: much faster than blurring at full size
+            # and as soft as betterlockscreen's blur
+            local shrink radius
+            shrink=$(awk -v b="$blur_level" 'BEGIN { printf "%.3f", 0.25 / (b > 0 ? b : 1) }')
+            radius=$(awk -v b="$blur_level" 'BEGIN { r = int(4 * b + 0.5); print (r < 1) ? 1 : r }')
+            args+=(--screenshots --effect-scale "$shrink" --effect-blur "${radius}x3"
+                   --effect-scale "$(awk -v s="$shrink" 'BEGIN { printf "%.4f", 1 / s }')") ;;
+        pixel | dimpixel)
+            IFS=',' read -ra range <<< "$pixel_scale"
+            args+=(--screenshots --effect-pixelate "$((100 / ${range[0]:-10}))") ;;
+        dim | resize | "")
+            args+=(--screenshots) ;;
+        *)
+            die "Unknown effect: $fx" ;;
+    esac
+    case "$fx" in
+        dim | dimblur | dimpixel)
+            args+=(--effect-vignette "$(awk -v d="$dim_level" 'BEGIN { printf "%.2f", 1 - d / 100 }'):0") ;;
+    esac
+
+    make_loginbox_png "$dir/box.png" "$scale"
+    args+=(--effect-compose="$box_x,-$box_bottom;${box_width}x${box_height};southwest;$dir/box.png")
+
+    if [[ -n "$description" ]]; then
+        create_description "$dir/desc.png" "$scale"
+        local dw dh
+        read -r dw dh < <("${IM[@]}" "$dir/desc.png" -format '%w %h' info:)
+        dw=$(awk -v v="$dw" -v s="$scale" 'BEGIN { printf "%d", v / s + 0.5 }')
+        dh=$(awk -v v="$dh" -v s="$scale" 'BEGIN { printf "%d", v / s + 0.5 }')
+        args+=(--effect-compose="-15,-20;${dw}x${dh};southeast;$dir/desc.png")
+    fi
+}
+
 lock() {
     local fx="$1" args=() dir name img found=false
     [[ -z "$fx" ]] && fx=resize
 
-    if [[ -d "$CACHE_DIR/outputs" ]]; then
+    if [[ "$use_screenshot" == true ]]; then
+        [[ "$(swaylock_flavor)" == none ]] && die "Screenshot mode needs swaylock-effects (run build-swaylock.sh)."
+        echof act "Locking screen (blurred screenshot)..."
+        screenshot_args "$fx"
+    elif [[ -d "$CACHE_DIR/outputs" ]]; then
         for dir in "$CACHE_DIR"/outputs/*/; do
             name="${dir%/}"; name="${name##*/}"
             img="${dir%/}/lock_$fx.png"
@@ -444,7 +531,9 @@ lock() {
         done
     fi
 
-    if [[ "$found" == true ]]; then
+    if [[ "$use_screenshot" == true ]]; then
+        :
+    elif [[ "$found" == true ]]; then
         echof act "Locking screen..."
     else
         echof act "Locking screen... (FAILSAFE MODE: no cached '$fx' image, run with -u first)"
@@ -669,6 +758,11 @@ Usage: swaylock-fancy [-u <PATH>] [-l <EFFECT>] [-w <EFFECT>]
 
 Additional arguments:
 
+  --screen
+      Lock with a screenshot of the current screen, with the effect applied
+      (blur, dimblur, dim, pixel, dimpixel), instead of the cached wallpaper.
+      No -u needed. --no-screen overrides use_screenshot=true in the config.
+
   --display <N|NAME>
       Only draw the login box on output N (1-based) or named NAME
 
@@ -747,6 +841,8 @@ main() {
             --time-format)    time_format="$2"; shift 2 ;;
             --date-format)    date_format="$2"; shift 2 ;;
             --display)        display_on="$2"; shift 2 ;;
+            --screen)         use_screenshot=true; shift ;;
+            --no-screen)      use_screenshot=false; shift ;;
             --off)            lock_timeout="$2"; shift 2 ;;
             --text)           locktext="$2"; shift 2 ;;
             --show-layout)    lockargs+=(--show-keyboard-layout); shift ;;

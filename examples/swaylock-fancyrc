@@ -2,6 +2,7 @@
 # Every line is optional; these are the defaults.
 
 # --- options ---
+use_screenshot=false                  # true = blur a screenshot of the screen instead of the wallpaper
 display_on=0                 # 0 = all outputs, N = Nth output, or an output name like eDP-1
 lock_timeout=0               # power outputs off after N seconds while locked (needs swayidle)
 fx_list=(dim blur dimblur pixel dimpixel color)

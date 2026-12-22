@@ -38,7 +38,7 @@ git -C "$work/src" apply "$PATCH"
 
 echo ":: Building"
 meson setup "$work/build" "$work/src" --buildtype=release \
-    -Dpam=enabled -Dman-pages=disabled \
+    -Dpam=enabled -Dgdk-pixbuf=enabled -Dman-pages=disabled \
     -Dzsh-completions=false -Dbash-completions=false -Dfish-completions=false >/dev/null
 ninja -C "$work/build" >/dev/null
 
