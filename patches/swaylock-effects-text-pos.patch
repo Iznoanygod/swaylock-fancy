@@ -1,5 +1,5 @@
 diff --git a/include/swaylock.h b/include/swaylock.h
-index daa6f75..b7f3510 100644
+index daa6f75..ac656d3 100644
 --- a/include/swaylock.h
 +++ b/include/swaylock.h
 @@ -46,6 +46,21 @@ struct swaylock_colors {
@@ -24,7 +24,7 @@ index daa6f75..b7f3510 100644
  struct swaylock_args {
  	struct swaylock_colors colors;
  	enum background_mode mode;
-@@ -53,10 +68,15 @@ struct swaylock_args {
+@@ -53,10 +68,16 @@ struct swaylock_args {
  	uint32_t font_size;
  	uint32_t radius;
  	uint32_t thickness;
@@ -39,11 +39,12 @@ index daa6f75..b7f3510 100644
 +	struct swaylock_text_pos date_pos;
 +	struct swaylock_text_pos message_pos;
 +	struct swaylock_text_pos layout_pos;
++	bool force_clock; // show the outside clock even while the ring is hidden
  	bool ignore_empty;
  	bool show_indicator;
  	bool show_caps_lock_text;
 diff --git a/main.c b/main.c
-index 9e05517..d1cbf13 100644
+index 9e05517..24a08cf 100644
 --- a/main.c
 +++ b/main.c
 @@ -922,6 +922,17 @@ enum line_mode {
@@ -64,7 +65,7 @@ index 9e05517..d1cbf13 100644
  static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		enum line_mode *line_mode, char **config_path) {
  	enum long_option_codes {
-@@ -977,6 +988,18 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -977,6 +988,19 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		LO_CLOCK,
  		LO_TIMESTR,
  		LO_DATESTR,
@@ -80,10 +81,11 @@ index 9e05517..d1cbf13 100644
 +		LO_DATE_ALIGN,
 +		LO_MESSAGE_ALIGN,
 +		LO_LAYOUT_ALIGN,
++		LO_FORCE_CLOCK,
  		LO_FADE_IN,
  		LO_SUBMIT_ON_TOUCH,
  		LO_GRACE,
-@@ -1057,6 +1080,18 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1057,6 +1081,19 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  		{"clock", no_argument, NULL, LO_CLOCK},
  		{"timestr", required_argument, NULL, LO_TIMESTR},
  		{"datestr", required_argument, NULL, LO_DATESTR},
@@ -99,10 +101,11 @@ index 9e05517..d1cbf13 100644
 +		{"date-align", required_argument, NULL, LO_DATE_ALIGN},
 +		{"message-align", required_argument, NULL, LO_MESSAGE_ALIGN},
 +		{"layout-align", required_argument, NULL, LO_LAYOUT_ALIGN},
++		{"force-clock", no_argument, NULL, LO_FORCE_CLOCK},
  		{"fade-in", required_argument, NULL, LO_FADE_IN},
  		{"submit-on-touch", no_argument, NULL, LO_SUBMIT_ON_TOUCH},
  		{"grace", required_argument, NULL, LO_GRACE},
-@@ -1120,6 +1155,20 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1120,6 +1157,22 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  			"The format string for the time. Defaults to '%T'.\n"
  		"  --datestr <format>               "
  			"The format string for the date. Defaults to '%a, %x'.\n"
@@ -120,10 +123,12 @@ index 9e05517..d1cbf13 100644
 +		"  --{time,date,message,layout}-align <left|center|right>\n"
 +		"                                   "
 +			"Alignment of the text drawn outside the indicator.\n"
++		"  --force-clock                    "
++			"Keep showing the clock from --time-pos while the indicator is hidden.\n"
  		"  -v, --version                    "
  			"Show the version number and quit.\n"
  		"  --bs-hl-color <color>            "
-@@ -1631,6 +1680,53 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
+@@ -1631,6 +1684,58 @@ static int parse_options(int argc, char **argv, struct swaylock_state *state,
  				state->args.datestr = strdup(optarg);
  			}
  			break;
@@ -154,6 +159,11 @@ index 9e05517..d1cbf13 100644
 +					atoi(optarg);
 +			}
 +			break;
++		case LO_FORCE_CLOCK:
++			if (state) {
++				state->args.force_clock = true;
++			}
++			break;
 +		case LO_TIME_ALIGN:
 +		case LO_DATE_ALIGN:
 +		case LO_MESSAGE_ALIGN:
@@ -178,7 +188,7 @@ index 9e05517..d1cbf13 100644
  			if (state) {
  				state->args.fade_in = parse_seconds(optarg);
 diff --git a/render.c b/render.c
-index f92b3c1..923d641 100644
+index f92b3c1..92d4366 100644
 --- a/render.c
 +++ b/render.c
 @@ -12,6 +12,9 @@
@@ -316,10 +326,12 @@ index f92b3c1..923d641 100644
  
  	// This is a bit messy.
  	// After the fork, upstream added their own --indicator-idle-visible option,
-@@ -209,53 +262,17 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -207,55 +260,25 @@ void render_frame(struct swaylock_surface *surface) {
+ 		state->args.show_indicator && (state->auth_state != AUTH_STATE_IDLE ||
+ 			state->args.indicator_idle_visible);
  
- 	if (state->args.indicator ||
- 			(upstream_show_indicator && state->auth_state != AUTH_STATE_GRACE)) {
+-	if (state->args.indicator ||
+-			(upstream_show_indicator && state->auth_state != AUTH_STATE_GRACE)) {
 -		// Draw indicator image
 -		cairo_surface_t *image = state->indicator_image;
 -		if (image) {
@@ -329,7 +341,13 @@ index f92b3c1..923d641 100644
 -			double radius = arc_radius - arc_thickness * 0.5;
 -			double scale = radius * 2 / smallest;
 -			double offset = buffer_diameter * 0.5 / scale - smallest * 0.5;
--
++	bool ring_visible = state->args.indicator ||
++		(upstream_show_indicator && state->auth_state != AUTH_STATE_GRACE);
++	// --force-clock: keep the clock outside the ring on screen while the ring
++	// itself is hidden (like i3lock-color)
++	bool force_clock = state->args.force_clock && state->args.clock &&
++		state->args.time_pos.enabled;
+ 
 -			// Create the arc that clips the image
 -			cairo_arc(cairo,
 -					buffer_diameter * 0.5,
@@ -360,6 +378,7 @@ index f92b3c1..923d641 100644
 -		cairo_stroke(cairo);
 -
 -		// Draw a message
++	if (ring_visible || force_clock) {
 +		// Work out the texts first
  		char *text = NULL;
  		char *text_l1 = NULL;
@@ -375,7 +394,7 @@ index f92b3c1..923d641 100644
  		cairo_select_font_face(cairo, state->args.font,
  				CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
  		if (state->args.font_size > 0) {
-@@ -263,7 +280,7 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -263,7 +286,7 @@ void render_frame(struct swaylock_surface *surface) {
  		} else {
  			font_size = arc_radius / 3.0f;
  		}
@@ -384,7 +403,7 @@ index f92b3c1..923d641 100644
  		switch (state->auth_state) {
  		case AUTH_STATE_VALIDATING:
  			text = state->args.text_verifying;
-@@ -288,7 +305,7 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -288,7 +311,7 @@ void render_frame(struct swaylock_surface *surface) {
  					snprintf(attempts, sizeof(attempts), "%d", state->failed_attempts);
  					text = attempts;
  				}
@@ -393,7 +412,7 @@ index f92b3c1..923d641 100644
  				timetext(surface, &text_l1, &text_l2);
  			}
  
-@@ -308,7 +325,7 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -308,7 +331,7 @@ void render_frame(struct swaylock_surface *surface) {
  			}
  			break;
  		default:
@@ -402,7 +421,7 @@ index f92b3c1..923d641 100644
  				timetext(surface, &text_l1, &text_l2);
  			break;
  		}
-@@ -318,16 +335,108 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -318,16 +341,110 @@ void render_frame(struct swaylock_surface *surface) {
  		if (text_l2 && !text_l1)
  			text = text_l2;
  
@@ -464,7 +483,7 @@ index f92b3c1..923d641 100644
 +		}
 +
 +		// Draw indicator image
-+		cairo_surface_t *image = state->indicator_image;
++		cairo_surface_t *image = ring_visible ? state->indicator_image : NULL;
 +		if (image) {
 +			int height = cairo_image_surface_get_height(image);
 +			int width = cairo_image_surface_get_width(image);
@@ -484,18 +503,20 @@ index f92b3c1..923d641 100644
 +			cairo_restore(cairo);
 +		}
 +
-+		// Fill inner circle
-+		cairo_set_line_width(cairo, 0);
-+		cairo_arc(cairo, cx, cy, arc_radius - arc_thickness / 2, 0, 2 * M_PI);
-+		set_color_for_state(cairo, state, &state->args.colors.inside);
-+		cairo_fill_preserve(cairo);
-+		cairo_stroke(cairo);
++		if (ring_visible) {
++			// Fill inner circle
++			cairo_set_line_width(cairo, 0);
++			cairo_arc(cairo, cx, cy, arc_radius - arc_thickness / 2, 0, 2 * M_PI);
++			set_color_for_state(cairo, state, &state->args.colors.inside);
++			cairo_fill_preserve(cairo);
++			cairo_stroke(cairo);
 +
-+		// Draw ring
-+		cairo_set_line_width(cairo, arc_thickness);
-+		cairo_arc(cairo, cx, cy, arc_radius, 0, 2 * M_PI);
-+		set_color_for_state(cairo, state, &state->args.colors.ring);
-+		cairo_stroke(cairo);
++			// Draw ring
++			cairo_set_line_width(cairo, arc_thickness);
++			cairo_arc(cairo, cx, cy, arc_radius, 0, 2 * M_PI);
++			set_color_for_state(cairo, state, &state->args.colors.ring);
++			cairo_stroke(cairo);
++		}
 +
 +		// Draw a message
 +		set_color_for_state(cairo, state, &state->args.colors.text);
@@ -515,7 +536,7 @@ index f92b3c1..923d641 100644
  
  			cairo_move_to(cairo, x, y);
  			cairo_show_text(cairo, text);
-@@ -346,10 +455,8 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -346,10 +463,8 @@ void render_frame(struct swaylock_surface *surface) {
  
  			cairo_text_extents(cairo, text_l1, &extents_l1);
  			cairo_font_extents(cairo, &fe_l1);
@@ -528,7 +549,7 @@ index f92b3c1..923d641 100644
  
  			cairo_move_to(cairo, x_l1, y_l1);
  			cairo_show_text(cairo, text_l1);
-@@ -361,10 +468,8 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -361,10 +476,8 @@ void render_frame(struct swaylock_surface *surface) {
  			cairo_set_font_size(cairo, arc_radius / 6.0f);
  			cairo_text_extents(cairo, text_l2, &extents_l2);
  			cairo_font_extents(cairo, &fe_l2);
@@ -541,7 +562,7 @@ index f92b3c1..923d641 100644
  
  			cairo_move_to(cairo, x_l2, y_l2);
  			cairo_show_text(cairo, text_l2);
-@@ -376,10 +481,33 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -376,10 +489,33 @@ void render_frame(struct swaylock_surface *surface) {
  			if (new_width < extents_l2.width)
  				new_width = extents_l2.width;
  
@@ -576,7 +597,7 @@ index f92b3c1..923d641 100644
  		// Typing indicator: Highlight random part on keypress
  		if (state->auth_state == AUTH_STATE_INPUT
  				|| state->auth_state == AUTH_STATE_BACKSPACE) {
-@@ -391,8 +519,7 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -391,8 +527,7 @@ void render_frame(struct swaylock_surface *surface) {
  				state->indicator_dirty = false;
  			}
  
@@ -586,7 +607,7 @@ index f92b3c1..923d641 100644
  					highlight_start + TYPE_INDICATOR_RANGE);
  			if (state->auth_state == AUTH_STATE_INPUT) {
  				if (state->xkb.caps_lock && state->args.show_caps_lock_indicator) {
-@@ -411,13 +538,12 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -411,44 +546,36 @@ void render_frame(struct swaylock_surface *surface) {
  
  			// Draw borders
  			cairo_set_source_u32(cairo, state->args.colors.separator);
@@ -603,22 +624,28 @@ index f92b3c1..923d641 100644
  					highlight_start + TYPE_INDICATOR_RANGE +
  						type_indicator_border_thickness);
  			cairo_stroke(cairo);
-@@ -425,30 +551,21 @@ void render_frame(struct swaylock_surface *surface) {
+ 		}
  
  		// Draw inner + outer border of the circle
- 		set_color_for_state(cairo, state, &state->args.colors.line);
+-		set_color_for_state(cairo, state, &state->args.colors.line);
 -		cairo_set_line_width(cairo, 2.0 * surface->scale);
 -		cairo_arc(cairo, buffer_width / 2, buffer_diameter / 2,
 -				arc_radius - arc_thickness / 2, 0, 2 * M_PI);
-+		cairo_set_line_width(cairo, 2.0 * scale);
-+		cairo_arc(cairo, cx, cy, arc_radius - arc_thickness / 2, 0, 2 * M_PI);
- 		cairo_stroke(cairo);
+-		cairo_stroke(cairo);
 -		cairo_arc(cairo, buffer_width / 2, buffer_diameter / 2,
 -				arc_radius + arc_thickness / 2, 0, 2 * M_PI);
-+		cairo_arc(cairo, cx, cy, arc_radius + arc_thickness / 2, 0, 2 * M_PI);
- 		cairo_stroke(cairo);
- 
+-		cairo_stroke(cairo);
+-
 -		// display layout text separately
++		if (ring_visible) {
++			set_color_for_state(cairo, state, &state->args.colors.line);
++			cairo_set_line_width(cairo, 2.0 * scale);
++			cairo_arc(cairo, cx, cy, arc_radius - arc_thickness / 2, 0, 2 * M_PI);
++			cairo_stroke(cairo);
++			cairo_arc(cairo, cx, cy, arc_radius + arc_thickness / 2, 0, 2 * M_PI);
++			cairo_stroke(cairo);
++		}
++
 +		// display layout text separately, below the ring
  		if (layout_text) {
 -			cairo_text_extents_t extents;
@@ -642,7 +669,7 @@ index f92b3c1..923d641 100644
  			cairo_set_source_u32(cairo, state->args.colors.layout_background);
  			cairo_fill_preserve(cairo);
  			// border
-@@ -457,22 +574,17 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -457,22 +584,17 @@ void render_frame(struct swaylock_surface *surface) {
  
  			// take font extents and padding into account
  			cairo_move_to(cairo,
@@ -669,7 +696,7 @@ index f92b3c1..923d641 100644
  
  	if (buffer_width != new_width || buffer_height != new_height) {
  		destroy_buffer(buffer);
-@@ -482,7 +594,23 @@ void render_frame(struct swaylock_surface *surface) {
+@@ -482,7 +604,23 @@ void render_frame(struct swaylock_surface *surface) {
  		return;
  	}
  

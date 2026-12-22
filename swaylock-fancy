@@ -75,6 +75,7 @@ init_config() {
     ring_y=80
     ring_radius=25
     ring_width=5
+    ring_idle_visible=false      # false = ring only appears once you start typing
     time_pos="-265,-10"; time_size=32
     date_pos="";         date_size=16      # empty = one line below the time
     greeter_pos="-265,12"; greeter_size=16
@@ -411,11 +412,15 @@ update() {
 # locking
 # --------------------------------------------------------------------------
 
-# none | effects (swaylock-effects) | patched (swaylock-effects + build-swaylock.sh patch)
+# none | effects (swaylock-effects) | patched-old (patch without --force-clock)
+# | patched (swaylock-effects + current build-swaylock.sh patch)
 swaylock_flavor() {
     local help
     help=$("$swaylock_bin" --help 2>&1)
-    if grep -q -- '--time-pos' <<< "$help"; then
+    if grep -q -- '--force-clock' <<< "$help"; then
+        echo patched
+    elif grep -q -- '--time-pos' <<< "$help"; then
+        echo patched-old
         echo patched
     elif grep -q -- '--indicator-x-position' <<< "$help"; then
         echo effects
@@ -451,7 +456,6 @@ lock() {
         --font "$font"
         --indicator-radius "$ring_radius"
         --indicator-thickness "$ring_width"
-        --indicator-idle-visible
         --indicator-caps-lock
         --inside-color "$insidecolor"
         --ring-color "$ringcolor"
@@ -479,8 +483,22 @@ lock() {
         --layout-border-color 00000000
     )
 
-    case "$(swaylock_flavor)" in
-        patched)
+    local flavor
+    flavor=$(swaylock_flavor)
+
+    # betterlockscreen only shows the ring once you start typing, while the
+    # clock stays on screen; that needs --force-clock from the patch
+    if [[ "$ring_idle_visible" == true ]]; then
+        args+=(--indicator-idle-visible)
+    elif [[ "$flavor" == patched ]]; then
+        args+=(--force-clock)
+    elif [[ "$flavor" == patched-old ]]; then
+        args+=(--indicator-idle-visible)
+        echof error "Re-run build-swaylock.sh to hide the ring until you type (needs --force-clock)."
+    fi
+
+    case "$flavor" in
+        patched | patched-old)
             args+=(
                 --indicator-x-position "$ring_x"
                 --indicator-y-position="-$ring_y"

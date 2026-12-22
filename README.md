@@ -6,7 +6,8 @@ Wayland / [swaylock-effects](https://github.com/jirutka/swaylock-effects).
 It pre-renders your wallpaper once per output (blurred, dimmed, pixelated, ...) with
 ImageMagick, bakes a translucent login box into the bottom-left corner, and locks with
 swaylock-effects, using the same layout as betterlockscreen: the clock and greeter on
-the left, the password ring on the right, status text above the ring.
+the left, the password ring on the right (shown once you start typing), status text
+above the ring.
 
 ![preview](examples/preview.png)
 
@@ -94,6 +95,28 @@ pixels and is scaled per output, so HiDPI screens get a sharp box. Changes to th
 (text, size, colours of the box) need a fresh `-u`; ring and clock colours apply on the
 next lock.
 
+### Moving things around
+
+Everything in the box can be moved in the config file. The ring sits `ring_x` from the
+left and `ring_y` from the bottom of each screen; every text position is an `"x,y"`
+offset from the ring centre to the text's baseline (negative x = left of the ring,
+negative y = above it), just like i3lock-color's `ix`/`iy`:
+
+```bash
+# ring on the left, time / date / greeter stacked to its right
+date_format="%A, %d %B"
+ring_x=70
+time_pos="45,-14";    time_size=28
+date_pos="45,8";      date_size=14
+greeter_pos="45,30";  greeter_size=12
+message_pos="0,-38"
+```
+
+The box (`box_x`, `box_bottom`, `box_width`, `box_height`, `loginbox`) and the greeter
+are baked into the cached images, so run `-u` again after changing them; the clock,
+date, status text and layout positions apply on the next lock. Set
+`ring_idle_visible=true` to keep the ring on screen before you type.
+
 `~/.config/swaylock-fancy/custom-pre.sh` and `custom-post.sh` are sourced before locking
 and after unlocking, as in betterlockscreen.
 
@@ -117,6 +140,7 @@ from the ring centre to the text baseline):
 | `--layout-pos X,Y` | draw the keyboard layout outside the ring |
 | `--{time,date,message,layout}-font-size N` | font sizes (logical px) |
 | `--{time,date,message,layout}-align left\|center\|right` | alignment at X |
+| `--force-clock` | keep the outside clock visible while the ring is hidden (idle) |
 | `--indicator-x-position=-N`, `--indicator-y-position=-N` | negative values count from the right / bottom edge |
 
 Without these options it behaves like stock swaylock-effects.

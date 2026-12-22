@@ -50,6 +50,7 @@ ring_x=310
 ring_y=80
 ring_radius=25
 ring_width=5
+ring_idle_visible=false               # false = ring only appears once you start typing
 time_pos="-265,-10"; time_size=32
 date_pos="";         date_size=16
 greeter_pos="-265,12"; greeter_size=16
